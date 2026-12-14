@@ -97,6 +97,10 @@ heap/stack state, not on one bad calculation.
 
 ## What the sanitized build shows
 
+Optional instructor tooling — not part of the short training, whose loop is
+static analysis in C/C++test plus the standard `make` build and symptom
+matrix. Skip this section unless you want runtime corroboration.
+
 `make demo-sanitized` runs the same scenarios under AddressSanitizer +
 UndefinedBehaviorSanitizer. Every seeded defect is caught at runtime with an
 interprocedural stack trace, which is a good cross-check against the static
