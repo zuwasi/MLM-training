@@ -68,9 +68,8 @@ file, or via the project's Parasoft build settings) and build there.
 
 The failures are erratic: the same option crashes for one saved plan and runs
 cleanly for another, and which failure appears — an app error message, a
-crash mid-run, or a crash at the end — depends on the data and the heap/stack
-state, not on one bad calculation. Fresh surveys and the physics are always
-correct.
+crash mid-run, or garbage data — depends on the data and the heap state, not
+on one bad calculation. Fresh surveys and the physics are always correct.
 
 Option 4 is a helper for symptom 3: it reruns the exact data step behind the
 comparison and shows what the report would read, twice. Use its output as

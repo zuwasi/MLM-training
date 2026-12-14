@@ -92,8 +92,8 @@ Console (`bin\mlm-console.exe` without arguments) shows the same menu; option
 
 The failures are erratic by design: the same option crashes for one saved
 plan and completes for another, and which failure appears — an app error
-message, a crash mid-run, or a crash at the end — depends on the data and the
-heap/stack state, not on one bad calculation.
+message, a crash mid-run, or garbage data — depends on the data and the heap
+state, not on one bad calculation.
 
 ## What the sanitized build shows
 
@@ -110,9 +110,9 @@ analysis findings:
 | ------------------------------------------------- | -------------------------------------------------------------------------------- |
 | menu 1 — fresh survey                              | none — clean exit 0                                                              |
 | menu 2 — resume, large saved plan                  | `heap-buffer-overflow`, WRITE in `fillSeries` (session.cpp), allocation in `createSet` |
-| menu 3 — compare                                   | `stack-use-after-scope` READ in `renderComparison` (the escaped local)            |
-| menu 4 — diagnose                                  | no report guaranteed: the diagnostic itself shows the stored comparison data changing between two reads (in the captured run, 5 of 10 values) |
-| overflow fixed + menu 2                            | `heap-use-after-free` in `finalizeSet` called from `shutdownRecoveredSets` (double free) |
+| menu 3 — compare                                   | `heap-use-after-free` READ in `renderComparison`, freed by `releaseComparisonScratch` ← `buildComparisonSection`, allocated in `prepareComparison` |
+| menu 4 — diagnose                                  | `heap-use-after-free` READ at the second read in `diagnoseComparison` — the same released buffer |
+| overflow fixed + menu 2                            | `heap-use-after-free` READ in `summarizeSession` (`report.cpp`), freed by `finalizeSet` ← `processSet` (the early release) |
 
 For readable function names in the reports, have `llvm-symbolizer.exe`
 (included in the MSYS2 `llvm-tools` package) on PATH; without it the reports

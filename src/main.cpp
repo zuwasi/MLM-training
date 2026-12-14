@@ -215,7 +215,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         DispatchMessageA(&msg);
     }
 
-    shutdownRecoveredSets();
     if (g_font) DeleteObject(g_font);
     return static_cast<int>(msg.wParam);
 }
@@ -233,7 +232,6 @@ int runAndReport(const SessionOptions& opt) {
         std::fputs("the session ended with an error (see the report above)\n",
                    stderr);
     }
-    shutdownRecoveredSets();
     return rc;
 }
 

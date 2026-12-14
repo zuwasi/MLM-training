@@ -54,10 +54,12 @@ Windows shows its "stopped working" dialog).
 ```
 
 Option 4 is the payoff for act 3: the first read of the stored comparison
-ratios is correct (all 1.000), the re-read after other work has run is
-garbage (`4.59429e+155`, ...), "values that changed: 10 of 10". The data dies
-between being produced and being read — that is why option 3 refuses to
-print. Do not name the mechanism; let the class chase it.
+ratios is correct (all 1.000), the re-read after the buffer was released and
+its memory reused shows the churn pool's negative garbage (e.g. `-17`,
+`-18`, ... — the values vary run to run), "values that changed: 10 of 10".
+The memory behind the stored pointer is gone by the time it is read — that
+is why option 3 refuses to print. Do not name the mechanism; let the class
+chase it.
 
 ## Act 4 — the sanitizer confirms, but only where (4 min)
 
@@ -68,12 +70,13 @@ make demo-sanitized
 Walk the three reports (addresses differ per run, that is normal):
 
 - resume → `heap-buffer-overflow`, WRITE in `fillSeries` reached from
-  `rebuildFromCheckpoint` ← `runSession`, allocated in `createSet` — both
-  ends of the defect on one screen, several functions apart.
-- compare → `stack-use-after-scope` READ in `renderComparison` — the dead
-  data from act 3, caught at the read.
-- diagnose → usually completes with no report while still showing the
-  values change: sanitizers show *where* memory dies, not *why*.
+  `rebuildFromCheckpoint`, allocated in `createSet` — both ends of the
+  defect on one screen, several functions apart.
+- compare → `heap-use-after-free` READ in `renderComparison`, freed by
+  `releaseComparisonScratch` ← `buildComparisonSection` — the buffer the
+  report still points at, released before the read.
+- diagnose → `heap-use-after-free` READ at the second read — the same chain
+  through `diagnoseComparison`, confirming what option 4 printed.
 
 ## Act 5 — hand out the exercise (1 min)
 
@@ -104,10 +107,10 @@ in the report pane. For projection this is the more dramatic version.
    Click it a few times across runs — occasionally wrong ratios slip
    through instead, which is the erratic part.
 4. **The evidence.** Click **4) Diagnose the comparison** → the pane
-   auto-scrolls to the bottom: first read all `1`, re-read garbage
-   (`4.59429e+155`, ...), `values that changed between the two reads:
-   10 of 10`, and the closing explanation. This is the "why" without naming
-   the mechanism.
+   auto-scrolls to the bottom: first read all `1`, re-read the churn pool's
+   negative garbage (e.g. `-17`, `-18`, ... — values vary run to run),
+   `values that changed between the two reads: 10 of 10`, and the closing
+   explanation. This is the "why" without naming the mechanism.
 5. Keep `make demo-sanitized` as a separate terminal act — the sanitizer
    reports are console output.
 

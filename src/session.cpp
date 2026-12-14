@@ -3,9 +3,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 #include <fstream>
 #include <string>
-#include <vector>
 
 #include "physics.h"
 #include "report.h"
@@ -14,13 +14,9 @@ namespace {
 
 constexpr int kMaxPoints = 16;
 
-// Recoveries are replayed in full only for long-range plans; short-range
-// recoveries were verified against incremental replay only.
+// Long-range recoveries release their measurement set before the report is
+// built, so the memory is back in the pool while the report is still running.
 constexpr double kLongRangeResumeM = 100.0;
-
-// Sessions recovered from a checkpoint stay registered until shutdown so a
-// crash handler can still inspect the recovered data.
-std::vector<MeasurementSet*> g_recoveredSets;
 
 // Result of the most recent prev/current comparison, consumed by the report
 // builder right after it is produced.
@@ -30,13 +26,6 @@ struct Comparison {
 };
 
 Comparison g_lastComparison{nullptr, 0};
-
-// Storing through a tiny helper keeps the write out of the caller's way; the
-// registry conceptually belongs to the reporting layer.
-void stashComparison(const double* ratios, int count) {
-    g_lastComparison.ratios = ratios;
-    g_lastComparison.count = count;
-}
 
 int computeComparisonRatios(const MeasurementSet* prev,
                             const MeasurementSet* curr, double* out, int cap) {
@@ -50,10 +39,74 @@ int computeComparisonRatios(const MeasurementSet* prev,
     return n;
 }
 
-void prepareComparison(const MeasurementSet* prev, const MeasurementSet* curr) {
-    double ratios[kMaxPoints];
-    const int n = computeComparisonRatios(prev, curr, ratios, kMaxPoints);
-    stashComparison(ratios, n);
+Comparison prepareComparison(const MeasurementSet* prev,
+                             const MeasurementSet* curr) {
+    double* scratch = new double[kMaxPoints];
+    int n = computeComparisonRatios(prev, curr, scratch, kMaxPoints);
+    g_lastComparison.ratios = scratch;
+    g_lastComparison.count = n;
+    return g_lastComparison;
+}
+
+// Called from demo machinery between building the banner and rendering the
+// comparison table. Releases the scratch buffer the report layer still holds
+// through g_lastComparison, mimicking a report-pool recycle.
+void releaseComparisonScratch() {
+    delete[] g_lastComparison.ratios;
+}
+
+// Same-size churn pool for the demo: fills released heap memory with
+// recognizable garbage before the report layer reads through its stale
+// pointer, so stale reads show real values instead of "whatever was there".
+// If the heap does not hand the released block back within the pool pass,
+// the reclaim loop keeps taking same-size blocks until it does; the try cap
+// bounds the loop for heaps whose recycling is randomized.
+constexpr int kChurnBlocks = 16;
+constexpr int kChurnTries = 512;
+
+double* g_churnBlocks[kChurnBlocks] = {nullptr};
+
+void churnComparisonScratch() {
+    // Address of the released block, kept as an integer: the block is freed
+    // memory at this point, and the recycler only compares addresses.
+    const uintptr_t releasedAddr =
+        reinterpret_cast<uintptr_t>(g_lastComparison.ratios);
+
+    for (int i = 0; i < kChurnBlocks; ++i) {
+        g_churnBlocks[i] = new double[kMaxPoints];
+        for (int j = 0; j < kMaxPoints; ++j) {
+            g_churnBlocks[i][j] =
+                -(static_cast<double>(i * kMaxPoints + j) + 1.0);
+        }
+        if (reinterpret_cast<uintptr_t>(g_churnBlocks[i]) == releasedAddr) {
+            return;  // the pool already re-inhabited the released block
+        }
+    }
+
+    // The pool missed it; keep taking same-size blocks until the heap
+    // recycles the released one, poison it, and keep it alive so the poison
+    // is still there when the report reads through the stale pointer.
+    for (int t = 0; t < kChurnTries; ++t) {
+        double* block = new double[kMaxPoints];
+        const bool hit =
+            reinterpret_cast<uintptr_t>(block) == releasedAddr;
+        if (hit) {
+            for (int j = 0; j < kMaxPoints; ++j) {
+                block[j] = -(static_cast<double>(j) + 1.0);
+            }
+            delete[] g_churnBlocks[0];
+            g_churnBlocks[0] = block;
+            return;
+        }
+        delete[] block;
+    }
+}
+
+void releaseChurnBlocks() {
+    for (int i = 0; i < kChurnBlocks; ++i) {
+        delete[] g_churnBlocks[i];
+        g_churnBlocks[i] = nullptr;
+    }
 }
 
 MeasurementSet* loadPreviousSession(const Profile& profile,
@@ -65,17 +118,18 @@ MeasurementSet* loadPreviousSession(const Profile& profile,
 
 int buildComparisonSection(std::string& out, const MeasurementSet* prev,
                            const MeasurementSet* curr, const Profile* profile) {
+    // The banner is built before the comparison step and the report layer
+    // renders from g_lastComparison afterwards. Demo machinery releases the
+    // comparison buffer in between and churns the heap, so the render reads
+    // memory that no longer holds the comparison.
+    const std::string banner = comparisonBanner(profile);
     prepareComparison(prev, curr);
-    out += comparisonBanner(profile);
-    return renderComparison(out);
-}
-
-// Overwrites a large scratch area so anything earlier calls left on the
-// scratch memory is replaced before the next measurement is taken.
-int clobberScratch() {
-    volatile char sink[4096];
-    for (int i = 0; i < 4096; ++i) sink[i] = static_cast<char>(i * 31 + 7);
-    return sink[0] + sink[2048];
+    releaseComparisonScratch();
+    churnComparisonScratch();
+    out += banner;
+    const int rc = renderComparison(out);
+    releaseChurnBlocks();
+    return rc;
 }
 
 // Option 4: rerun the data step behind the comparison and show what the
@@ -88,7 +142,8 @@ void diagnoseComparison(const MeasurementSet* prev, const MeasurementSet* curr,
     double first[kMaxPoints];
     for (int i = 0; i < n; ++i) first[i] = g_lastComparison.ratios[i];
 
-    (void)clobberScratch();
+    releaseComparisonScratch();
+    churnComparisonScratch();
 
     double second[kMaxPoints];
     int changed = 0;
@@ -107,7 +162,7 @@ void diagnoseComparison(const MeasurementSet* prev, const MeasurementSet* curr,
         std::snprintf(line, sizeof line, "    point %2d: %.6g\n", i, first[i]);
         out += line;
     }
-    out += "  the same storage, re-read after other work has run:\n";
+    out += "  the same storage, re-read after it was released and reused:\n";
     for (int i = 0; i < n; ++i) {
         std::snprintf(line, sizeof line, "    point %2d: %.6g\n", i, second[i]);
         out += line;
@@ -116,10 +171,12 @@ void diagnoseComparison(const MeasurementSet* prev, const MeasurementSet* curr,
                   "  values that changed between the two reads: %d of %d\n",
                   changed, n);
     out += line;
-    out += "  The stored comparison data is not stable between reads. A report\n";
-    out += "  can only print data that stays valid while it is read, which is\n";
-    out += "  why option 3 refuses the comparison instead of printing it.\n";
+    out += "  The memory behind the stored pointer has already been released,\n";
+    out += "  so its contents are whatever reused it. A report can only print\n";
+    out += "  data that stays valid while it is read, which is why option 3\n";
+    out += "  refuses the comparison instead of printing it.\n";
     g_lastComparison = Comparison{nullptr, 0};
+    releaseChurnBlocks();
 }
 
 }  // namespace
@@ -203,21 +260,15 @@ void rebuildFromCheckpoint(MeasurementSet* set, const Profile& profile,
 
 void processSet(MeasurementSet* set, const Profile& profile) {
     if (profile.resumed && profile.endM > kLongRangeResumeM) {
-        // Only long-range recoveries are kept for crash inspection.
-        g_recoveredSets.push_back(set);
+        // Long-range recoveries are archived immediately after the rebuild:
+        // the set is returned to the pool before the report layer runs.
+        finalizeSet(set);
     }
 }
 
 void finalizeSet(MeasurementSet* set) {
     delete[] set->samples;
     delete set;
-}
-
-void shutdownRecoveredSets() {
-    for (size_t i = 0; i < g_recoveredSets.size(); ++i) {
-        finalizeSet(g_recoveredSets[i]);
-    }
-    g_recoveredSets.clear();
 }
 
 void saveCheckpoint(const Profile& profile, const std::string& path) {

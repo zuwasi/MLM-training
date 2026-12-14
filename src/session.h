@@ -45,7 +45,6 @@ struct SessionOptions {
 //   loadProfile -> createSet -> fillSeries or rebuildFromCheckpoint
 //   -> processSet -> build report (+ optional comparison)
 //   -> finalizeSet -> saveCheckpoint
-// shutdownRecoveredSets runs once when the application exits.
 
 Profile loadProfile(const SessionOptions& opt);
 MeasurementSet* createSet(int capacity);
@@ -54,7 +53,6 @@ void fillSeries(MeasurementSet* set, int lastPointIndex, const Profile& profile,
 void processSet(MeasurementSet* set, const Profile& profile);
 int renderComparison(std::string& out);
 void finalizeSet(MeasurementSet* set);
-void shutdownRecoveredSets();
 void saveCheckpoint(const Profile& profile, const std::string& path);
 bool checkpointExists(const std::string& path);
 

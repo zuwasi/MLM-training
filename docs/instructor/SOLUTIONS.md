@@ -53,59 +53,66 @@ change `fillSeries` to take an exclusive count and assert
 
 ---
 
-## Defect 2 — split ownership → double free
+## Defect 2 — conditional release meets unconditional release → double free
 
-**Site:** `processSet` (takes ownership conditionally) → `runSession`
-(frees unconditionally) → `shutdownRecoveredSets` (frees again).
+**Site:** `processSet` (releases the set under a data-dependent gate) →
+`runSession` (reads the set for the report, then releases it again
+unconditionally).
 
-- When a session was resumed from a **long-range** plan (same
-  `kLongRangeResumeM` gate as defect 1), `processSet` pushes the
-  `MeasurementSet*` into the recovery registry `g_recoveredSets`.
-- `runSession` always calls `finalizeSet(set)` at the end of the run.
-- When the application exits, `shutdownRecoveredSets` frees every registered
-  set again.
+- When a session was resumed from a **long-range** plan (the same
+  `kLongRangeResumeM` gate as defect 1), `processSet` calls
+  `finalizeSet(set)`: the measurement set is returned to the heap pool
+  before the report layer runs. The comment says the set is "archived";
+  what actually happens is a release.
+- `runSession` then builds the report from that same `set` — reading memory
+  the pool has already recycled — and calls `finalizeSet(set)` a second time
+  at the end of the run, returning the same block to the pool twice.
 
-So every **long-range resumed** session is freed twice: once during the run
-and once at shutdown. Fresh sessions and short-range resumes have a single
-owner and are fine.
+So every **long-range resumed** session both reads and double-frees released
+memory. Fresh sessions and short-range resumes keep a single owner and are
+fine.
 
-**Runtime behaviour:** on a long-range resumed run the exit path crashes with
-heap corruption. Because the crash is "at close time", teams routinely dismiss
-it as unrelated shutdown noise — until it takes the process down in
-production.
+**Runtime behaviour:** on a long-range resumed run the process dies with heap
+corruption (0xC0000374) before any output appears. The first wrong step is
+the report reading the recycled block; the visible crash comes when the heap
+manager handles the second free. Because nothing prints, teams routinely
+blame the resume feature itself — and the same run is completely healthy for
+short-range plans.
 
-**Fix:** give the registry sole ownership of recovered sets (do not finalize
-in `runSession` when `profile.resumed` is set), or replace the raw
-pointer-plus-registry scheme with `std::unique_ptr` / RAII so ownership cannot
-be split.
+**Fix:** give the gate one owner. Either drop the early `finalizeSet` from
+`processSet` so ownership stays with `runSession`, or replace the raw
+pointer hand-off with `std::unique_ptr` / RAII so ownership cannot be split.
 
 ---
 
-## Defect 3 — pointer to a local escaping into global state → stale-memory read
+## Defect 3 — released buffer kept in global state → stale-memory read
 
-**Site:** `prepareComparison` (produces the dangling data) →
-`stashComparison` (laundering hop) → `renderComparison` (reads the dead data).
+**Site:** `prepareComparison` (allocates the comparison data) →
+`releaseComparisonScratch` (releases it while the report still holds the
+pointer) → `renderComparison` (reads the recycled data).
 
-- `prepareComparison` fills a **local** array `double ratios[kMaxPoints]` and
-  passes it to `stashComparison`, which stores the bare pointer in the
-  file-scope struct `g_lastComparison`. When `prepareComparison` returns, the
-  pointer dangles into a dead stack frame.
-- `runSession` → `buildComparisonSection` then calls `comparisonBanner`
-  (512-byte local buffer) between the stash and the read, at the same stack
-  depth — that frame lands exactly where the ratios array lived and clobbers
-  it with text bytes.
-- `renderComparison` finally reads the clobbered values and prints them.
+- `prepareComparison` allocates the comparison ratios on the heap and stores
+  the bare pointer in the file-scope struct `g_lastComparison`. The report
+  layer is the consumer, but the buffer is owned by nobody in particular.
+- `buildComparisonSection` builds the report banner, prepares the
+  comparison, and then runs the demo machinery: `releaseComparisonScratch`
+  `delete[]`s the buffer while `g_lastComparison` still points into it, and
+  `churnComparisonScratch` allocates a pool of same-size blocks filled with
+  recognizable garbage — so the released block is re-inhabited by values the
+  comparison never produced before the report reads it.
+- `renderComparison` finally reads the recycled values and prints them.
 
-Because the pointer escapes through a helper call rather than a return
-statement, compilers do not flag it; interprocedural flow analysis that tracks
-pointer escape and use-after-scope does.
+The pointer crosses a helper-call boundary into global state, and the release
+happens in a different function than the allocation and the read, so
+compilers stay silent; interprocedural flow analysis that tracks the
+lifetime of the heap object across the calls reports it.
 
 **Runtime behaviour:** menu option 3 usually ends with the app's own error —
 `*** ERROR: comparison data is corrupt - comparison output skipped ***` and
 exit code 1 — because `renderComparison` sanity-checks every ratio (a
 prev/current density ratio can never leave (0, 100]) before printing. The
-check does not fix anything: the pointer is still dangling, and occasionally a
-clobbered value lands inside the valid range and a wrong ratio is printed
+check does not fix anything: the pointer is still dangling, and occasionally
+a recycled value lands inside the valid range and a wrong ratio is printed
 with no complaint. Either way the failure is user-visible, not silent.
 
 **Fix:** make `g_lastComparison` own its data (`std::vector<double>` or a
@@ -114,16 +121,17 @@ builder instead of through global pointer state.
 
 **Menu option 4 (diagnose) is teaching scaffolding, not a hint about the
 fix.** It reruns the same data step (`prepareComparison`) and reads the
-stored ratios twice: once right after the step, once after other work has
-run over the same stack region. In the verified plain build the first read
-shows the correct ratios (all 1.000, because the previous session is
-recomputed from the same plan) and the second read shows 10 of 10 values
-replaced by garbage such as `4.59429e+155` — evidence, visible to trainees,
-that the data behind the comparison does not survive until it is read. It
-names no function and no defect; the root cause remains the exercise. Under
-the sanitized build option 4 does not always abort (whether ASan reports
-depends on whether the dead bytes currently sit inside a poisoned scope), so
-keep option 3 as the sanitizer demo for defect 3.
+stored ratios twice: once right after the step, once after the buffer has
+been released and the churn pool has reused its memory. In the verified
+plain build the first read shows the correct ratios (all 1.000, because the
+previous session is recomputed from the same plan) and the second read shows
+10 of 10 values replaced by the churn pool's garbage (negative values such
+as −17, −18, … — which slot recycled the block varies run to run) —
+evidence, visible to trainees, that the memory behind the stored pointer was
+already released and now belongs to someone else. It names no function and
+no defect; the root cause remains the exercise. Under the sanitized build
+option 4 aborts with a `heap-use-after-free` report, so it works as a
+sanitizer demo too.
 
 ---
 
@@ -133,16 +141,20 @@ The defects form a chain, and each one relocates or hides the next:
 
 | Build state                        | Resume-run outcome                          | Evidence from the runs            |
 | ---------------------------------- | ------------------------------------------- | --------------------------------- |
-| No fixes                           | crash mid-run, no output, checkpoint not saved | exit 0xC0000374, checkpoint mtime unchanged |
-| Only defect 1 fixed                | full correct output, **still crashes** at shutdown (defect 2 double free) | exit 0xC0000374, checkpoint saved |
-| Only defect 2 fixed                | **still crashes** at the single free of the block corrupted by defect 1 | exit 0xC0000374, checkpoint saved |
+| No fixes                           | crash mid-run, no output, checkpoint not saved | exit 0xC0000374                |
+| Only defect 1 fixed                | **still crashes** mid-run — defect 2 releases the set before the report reads it | exit 0xC0000374, no output |
+| Only defect 2 fixed                | **still crashes** mid-run — defect 1's overflow writes past the samples block | exit 0xC0000374, no output |
+| Defects 1 + 2 fixed                | resume clean, but option 3 now shows the corrupt-comparison error (defect 3) | resume exit 0, option 3 exit 1 |
 | All three fixed                    | clean run, correct output, comparison ratios all 1.000 | exit 0 |
 
-Fixing the overflow alone moves the crash from mid-run to shutdown and the
-team believes they regressed something else. Fixing the double free alone
-still crashes on the corrupted heap. Fixing both still leaves silently wrong
-comparison numbers from defect 3. Stability and correctness only arrive
-together, which is exactly the lesson the flow-analysis exercise should land.
+Fixing the overflow alone changes nothing the user can see: the resume run
+still dies mid-run with no output, now from defect 2 instead of defect 1, and
+without static analysis the team cannot even tell which defect they removed.
+Fixing the double free alone still crashes on the corrupted heap. Only when
+both memory defects are fixed does the resume path survive — and then option
+3 starts showing its own visible error, the corrupt-comparison banner from
+defect 3. Stability and correctness only arrive together, which is exactly
+the lesson the flow-analysis exercise should land.
 
 ## Runtime sanitizer evidence
 
@@ -156,17 +168,20 @@ All reports below were reproduced from live runs:
   path and stays defect-free.
 - **Menu 2 after a fresh run past 100 m (long-range resume):**
   `heap-buffer-overflow`, WRITE at the `fillSeries` loop write
-  (`session.cpp:189`) via `rebuildFromCheckpoint:201` ← `runSession:245`,
-  with the allocation stack pointing at `createSet:175` — the two ends of
-  the count/last-index mismatch on screen.
-- **Menu 3 (compare):** `stack-use-after-scope` READ in `renderComparison`
-  (`session.cpp:132`) reached from `buildComparisonSection:70` ←
-  `runSession:261` — the escaped local `ratios` array from
-  `prepareComparison`, read after the frame it lived in is gone.
-- **Overflow fixed, then a long-range resume (menu 2):**
-  `heap-use-after-free` in `finalizeSet` (`session.cpp:212`) reached from
-  `shutdownRecoveredSets:218`, with the free stack `finalizeSet:213` ←
-  `runSession:278` and the allocation stack in `createSet` — the double free.
+  (`session.cpp:246`) via `rebuildFromCheckpoint:258`, with the allocation
+  stack pointing at `createSet:232` — the two ends of the count/last-index
+  mismatch on screen.
+- **Menu 3 (compare):** `heap-use-after-free` READ in `renderComparison`
+  (`session.cpp:189`), freed by `releaseComparisonScratch:55` ←
+  `buildComparisonSection`, allocated in `prepareComparison:44` — the buffer
+  the report still points at, released and recycled before the read.
+- **Menu 4 (diagnose):** `heap-use-after-free` READ at the second read
+  (`session.cpp:151`) — the same chain through `diagnoseComparison`, shown
+  twice on screen.
+- **Defect 1 fixed, then a long-range resume (menu 2):**
+  `heap-use-after-free` READ in `summarizeSession` (`report.cpp:34`), freed
+  by `finalizeSet:271` ← `processSet:265`, allocated in `createSet` —
+  defect 2, visible only once the overflow stops masking it.
 
 Use the sanitizer reports in class to confirm each static-analysis finding
 and to show the same cross-function chains the flow analysis reports. Note
@@ -181,8 +196,11 @@ is fixed — the same masking the interaction table shows.
 - The overflow corrupts whatever the allocator placed after the samples block,
   so the crash point (and whether it crashes at all) depends on heap layout
   and the run's parameters.
-- The comparison garbage differs from run to run because it is dead stack
-  bytes, so the wrong numbers are never the same twice.
+- The comparison garbage differs from run to run because it comes from
+  whatever recycled block the allocator hands back; in practice the churn
+  pool's negative poison values show up (−17, −18, … in the captured run),
+  but a recycled value can occasionally land inside the valid range and
+  print as a plausible-looking wrong ratio.
 - Menu 2 with no checkpoint file silently falls back to a fresh run, so the
   same option crashes on one PC and passes on another.
 - On the GUI, every failure is visible: option 2 after a long fresh run
