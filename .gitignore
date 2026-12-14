@@ -11,3 +11,8 @@ mlm_checkpoint.txt
 
 # Amp scratch space (repo-local exclude also covers .amp/in/)
 .amp/in/
+
+# Parasoft/Eclipse project metadata (generated on import)
+src/.project
+src/.cproject
+src/.settings/
