@@ -16,3 +16,5 @@ mlm_checkpoint.txt
 src/.project
 src/.cproject
 src/.settings/
+.project
+.cproject
