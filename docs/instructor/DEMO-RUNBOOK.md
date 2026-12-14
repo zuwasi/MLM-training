@@ -6,9 +6,11 @@ on a classroom PC set up per README ("Classroom PC requirements"). The GUI
 good for showing exit codes. The runbook uses the console so every exit code
 is visible; run the same options in the GUI if you prefer the window.
 
-Before class: `make` and `make sanitized` (both clean), and make sure
-`mlm_checkpoint.txt` holds a short-range plan or does not exist — run
-`"1`n80" | .\bin\mlm-console.exe` once to reset it safely.
+## Before class
+
+`make` and `make sanitized` (both clean), and make sure `mlm_checkpoint.txt`
+holds a short-range plan or does not exist — run
+``"1`n80" | .\bin\mlm-console.exe`` once to reset it safely.
 
 Read exit codes in PowerShell with `$LASTEXITCODE`, never cmd's
 `%ERRORLEVEL%` on the same line (it is stale there).
@@ -27,15 +29,15 @@ Point out the numbers against the handout table: 20 m → 7.958 mW/m²,
 Same command, two different outcomes, depending only on the saved plan:
 
 ```powershell
-"1`n200" | .\bin\mlm-console.exe; $LASTEXITCODE   # exit 0, saves a long-range plan
-"2`n"    | .\bin\mlm-console.exe; $LASTEXITCODE   # OS kills the process: -1073740940 (0xC0000374)
+"1`n200" | .\bin\mlm-console.exe; $LASTEXITCODE   # exit 0, saves a long plan
+"2`n"    | .\bin\mlm-console.exe; $LASTEXITCODE   # crash: -1073740940 = 0xC0000374
 ```
 
 Then show the erratic half:
 
 ```powershell
-"1`n80" | .\bin\mlm-console.exe; $LASTEXITCODE    # exit 0, saves a short-range plan
-"2`n"   | .\bin\mlm-console.exe; $LASTEXITCODE    # exit 0 — identical option, clean run
+"1`n80" | .\bin\mlm-console.exe; $LASTEXITCODE    # exit 0, saves a short plan
+"2`n"   | .\bin\mlm-console.exe; $LASTEXITCODE    # exit 0 - same option, clean run
 ```
 
 Emphasize: option 2 did not change; the saved data decided. In the GUI the
@@ -45,9 +47,9 @@ Windows shows its "stopped working" dialog).
 ## Act 3 — the silent-wrong-data path: compare (3 min)
 
 ```powershell
-"3`n" | .\bin\mlm-console.exe; $LASTEXITCODE      # *** ERROR: comparison data is corrupt ... exit 1
-"3`n" | .\bin\mlm-console.exe; $LASTEXITCODE      # run it a few times: occasionally a wrong ratio slips through instead
-"4`n" | .\bin\mlm-console.exe; $LASTEXITCODE      # exit 0
+"3`n" | .\bin\mlm-console.exe; $LASTEXITCODE   # corrupt-data error, exit 1
+"3`n" | .\bin\mlm-console.exe; $LASTEXITCODE   # rerun: a wrong ratio may slip through
+"4`n" | .\bin\mlm-console.exe; $LASTEXITCODE   # diagnostics, exit 0
 ```
 
 Option 4 is the payoff for act 3: the first read of the stored comparison
@@ -82,7 +84,7 @@ their first fix, the resume run will crash *later*, not run clean.
 ## If something does not reproduce
 
 - Resume did not crash → the checkpoint holds a short-range plan; redo
-  `"1`n200"` first (the crash gate is a saved distance over 100 m).
+  ``"1`n200"`` first (the crash gate is a saved distance over 100 m).
 - Compare printed ratios without the error → that is the seeded defect
   landing in-range; rerun it, and say "this is why it is erratic".
 - `make demo-sanitized` reports differ from the handout appendix → line
