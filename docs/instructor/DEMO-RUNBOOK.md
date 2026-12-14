@@ -4,7 +4,8 @@ Instructor-facing. Total ~15 minutes. Everything runs from the project root
 on a classroom PC set up per README ("Classroom PC requirements"). The GUI
 (`make run`) is good for projection; the console (`bin\mlm-console.exe`) is
 good for showing exit codes. The runbook uses the console so every exit code
-is visible; run the same options in the GUI if you prefer the window.
+is visible; the same demo on the window is in "GUI variant" below — run
+whichever fits the room, or both.
 
 ## Before class
 
@@ -80,6 +81,40 @@ Distribute `MLM-training-classroom.zip` (or point at the repo). Mission in
 the handout: three defects, all interprocedural, found with Parasoft flow
 analysis; symptom matrix in hand; fixing one is not enough. Tease: after
 their first fix, the resume run will crash *later*, not run clean.
+
+## GUI variant — the same demo on the window (10 min)
+
+Launch with `make run`. The GUI hides exit codes, so the crash shows as the
+**window vanishing** (plus the standard "stopped working" dialog on a normal
+desktop), while the compare failure shows as a visible **APP ERROR banner**
+in the report pane. For projection this is the more dramatic version.
+
+1. **It works.** Set "Far distance (m):" to 80, click **1) Fresh survey** →
+   the pane fills with the correct table (7.958 mW/m² at 20 m, 1.989 at
+   40 m, −6.02 dB per doubling).
+2. **The erratic crash.** Set the distance to **200**, click **1)** again →
+   still clean, and this saves the long-range checkpoint. Click
+   **2) Resume saved** → the window disappears; the OS killed the process
+   (0xC0000374). Relaunch, set the distance to 80, click **1)**, then **2)**
+   → it completes cleanly. Same button, opposite outcome — the saved plan
+   decided.
+3. **The silent-wrong-data path.** Click **3) Compare previous** → the pane
+   scrolls to show `APP ERROR: the session failed (code 1)` and
+   `*** ERROR: comparison data is corrupt - comparison output skipped ***`.
+   Click it a few times across runs — occasionally wrong ratios slip
+   through instead, which is the erratic part.
+4. **The evidence.** Click **4) Diagnose the comparison** → the pane
+   auto-scrolls to the bottom: first read all `1`, re-read garbage
+   (`4.59429e+155`, ...), `values that changed between the two reads:
+   10 of 10`, and the closing explanation. This is the "why" without naming
+   the mechanism.
+5. Keep `make demo-sanitized` as a separate terminal act — the sanitizer
+   reports are console output.
+
+GUI notes: after the option-2 crash you must relaunch the app; the
+checkpoint still holds the long plan, so clicking **2)** crashes again —
+useful, not a defect in the demo. And the crash gate is the saved distance:
+over 100 m crashes, 100 m or under is clean.
 
 ## If something does not reproduce
 
