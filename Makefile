@@ -9,6 +9,9 @@
 #                  UndefinedBehaviorSanitizer so trainees can also catch the
 #                  seeded defects at runtime
 #   demo-sanitized run the sanitized console binary over the four scenarios
+#   bdf            regenerate em-test.bdf, the Parasoft C/C++test build data
+#                  file (trace the normal build with cpptesttrace; set
+#                  CPPTESTTRACE to your C++test install if it differs)
 #   clean          remove bin/ and bin-asan/
 #
 # Built with MinGW g++ on Windows (C:\MinGW\bin\make or mingw32-make).
@@ -37,7 +40,13 @@ SAN_RUNTIMEDLLS := libclang_rt.asan_dynamic-x86_64.dll libc++.dll
 SAN_BIN_WIN    := $(subst /,\,$(SAN_BIN))
 SAN_CXXDIR_WIN := $(subst /,\,$(patsubst %/,%,$(dir $(SAN_CXX))))
 
-.PHONY: all run menu demo sanitized demo-sanitized clean
+.PHONY: all run menu demo sanitized demo-sanitized bdf clean
+
+# Parasoft C/C++test build-data generation. Override on the command line if
+# C++test is installed elsewhere, e.g.:
+#   make bdf CPPTESTTRACE=D:/tools/cpptest/bin/cpptesttrace.exe
+CPPTESTTRACE ?= C:\parasoft-standalone-2026_2\cpptest\bin\cpptesttrace.exe
+BDF          := em-test.bdf
 
 all: $(BIN)/mlm.exe $(BIN)/mlm-console.exe
 
@@ -98,6 +107,11 @@ demo-sanitized: $(SAN_BIN)/mlm-asan-console.exe
 	-$(SAN_BIN_WIN)\mlm-asan-console.exe --console --compare
 	-$(SAN_BIN_WIN)\mlm-asan-console.exe --console --diagnose
 	@echo sanitized demo finished - the sanitizer reports above are intentional, see README.md
+
+bdf:
+	-@if exist $(BDF) del $(BDF)
+	"$(CPPTESTTRACE)" --cpptesttraceOutputFile=$(BDF) --cpptesttraceProjectName=EM-test $(MAKE) clean all
+	@echo $(BDF) written - import it into C/C++test (see README.md)
 
 clean:
 	@if exist $(BIN) rmdir /s /q $(BIN)

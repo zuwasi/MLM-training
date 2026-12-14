@@ -46,6 +46,16 @@ Console (`bin\mlm-console.exe` without arguments) shows the same menu; option
 Each successful run saves `mlm_checkpoint.txt`. (`mlm-console --console ...`
 keeps scripted flags for `make demo`.)
 
+To analyze the project in Parasoft C/C++test, generate its build data file
+and import it — the path to `cpptesttrace.exe` is your own C++test install:
+
+```text
+make bdf CPPTESTTRACE=C:\your\cpptest\bin\cpptesttrace.exe
+```
+
+then import `em-test.bdf` into C/C++test (new project from the build data
+file, or via the project's Parasoft build settings) and build there.
+
 ## Reported symptoms
 
 | Scenario                                                 | Observed behaviour                                                 |

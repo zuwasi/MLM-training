@@ -114,6 +114,29 @@ For readable function names in the reports, have `llvm-symbolizer.exe`
 (included in the MSYS2 `llvm-tools` package) on PATH; without it the reports
 still name the defect and the source file via the debug info.
 
+## Analyzing with Parasoft C/C++test (standalone Pro)
+
+C/C++test builds a Makefile project from a **build data file (BDF)** — if you
+import a source folder directly, it reports "Nothing to build". One command
+generates the BDF by tracing the normal build with `cpptesttrace` from your
+C++test installation:
+
+```text
+make bdf CPPTESTTRACE=C:\parasoft-standalone-2026_2\cpptest\bin\cpptesttrace.exe
+```
+
+Every machine has its own install path, so each user points `CPPTESTTRACE`
+at their own `cpptesttrace.exe` (the example above is one PC's path; leave
+it out to use the Makefile's built-in default). The result is `em-test.bdf`
+in the project root, named for the C++test project `EM-test`.
+
+Then import it in C/C++test standalone — as a new project from the build
+data file, or by pointing the existing project's Parasoft build settings at
+`em-test.bdf`. After importing, Project → Build compiles all five sources
+and static analysis runs on the imported commands. If C++test has no built-in
+compiler family for the MSYS2 g++ version in use, clone the closest GCC
+family (Preferences → C/C++test → Compilers) and select it for the project.
+
 ## Classroom PC requirements
 
 One MSYS2 installation (default `C:\msys64`) with these packages, all

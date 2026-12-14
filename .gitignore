@@ -4,6 +4,7 @@ bin-asan/
 
 # Runtime state
 mlm_checkpoint.txt
+*.bdf
 
 # Stray sanitizer runtime DLLs copied during setup
 *.dll
