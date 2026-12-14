@@ -12,7 +12,39 @@
 
 // FIXED VERSION of session.cpp. The three seeded defects are corrected at
 // their sites; search for "FIX" to find them. The buggy training copy of
-// this file is identical except for those marked changes.
+// this file (training/src/session.cpp) is identical except for those marked
+// changes, and every FIX block below quotes the original buggy code.
+//
+// FIX INDEX (all defects live in this file, session.cpp; the buggy original
+// code is training/src/session.cpp):
+//   FIX 1  this file:  lines 281-329 (buggy line fixed at 329)
+//          training copy: rebuildFromCheckpoint, line 258
+//          Buffer overflow: checkpoint replay fills one Sample past the end
+//          of the sample array. Parasoft BD-PB-ARRAY.
+//   FIX 2  this file:  lines 333-391 (finalizeSet call removed)
+//          training copy: processSet, line 265 (early finalizeSet);
+//          second free in runSession, line 329
+//          Early ownership release: report reads freed samples and
+//          finalizeSet runs twice. Parasoft BD-PB-LIFETIME + BD-RES-FREE.
+//   FIX 3  this file:  lines 66-122 (owned std::vector replaces new[])
+//          training copy: prepareComparison new[], line 44;
+//          releaseComparisonScratch, line 54; release+churn calls,
+//          lines 127-128 and 145-146
+//          Dangling comparison buffer deleted before the report reads it.
+//          Parasoft BD-PB-LIFETIME + BD-RES-FREE.
+//
+// FIXED LINE NUMBERS, one line per fix (this file, session.cpp):
+//   FIX 1  line 329: fillSeries(set, profile.pointCount - 1, ...)
+//   FIX 2  lines 389-390: processSet body does no ownership action
+//   FIX 3  line 122: std::vector<double> g_comparisonStorage (owned)
+//
+// The defects interact: on a resumed long-range run (menu option 2 with a
+// saved checkpoint and end > 100 m) FIX 1's overflow corrupts neighbouring
+// heap memory while FIX 2 has already freed the set the report reads.
+// Fixing one alone leaves the other crashing or corrupting, so all three
+// fixes are needed before every option runs cleanly. Parasoft Bug Detective
+// (flow analysis) is what surfaces all three; the compiler is silent for
+// every one of them (-Wall -Wextra -Wpedantic report nothing).
 
 namespace {
 
@@ -31,11 +63,62 @@ struct Comparison {
 
 Comparison g_lastComparison{nullptr, 0};
 
-// FIX 3: the comparison storage is owned by this file for as long as the
-// report layer reads it. The buggy version stored a bare pointer to a heap
-// buffer that demo machinery released (and the heap recycled) before
-// renderComparison read through it; now the report reads an owned buffer
-// that nothing releases mid-report.
+// FIX 3: dangling comparison buffer, fixed with owned storage.
+//
+// ORIGINAL (buggy) code:
+//     Comparison prepareComparison(const MeasurementSet* prev,
+//                                  const MeasurementSet* curr) {
+//         double* scratch = new double[kMaxPoints];
+//         int n = computeComparisonRatios(prev, curr, scratch, kMaxPoints);
+//         g_lastComparison.ratios = scratch;
+//         g_lastComparison.count = n;
+//         return g_lastComparison;
+//     }
+//     void releaseComparisonScratch() {
+//         delete[] g_lastComparison.ratios;
+//     }
+// and in buildComparisonSection, between computing and rendering:
+//     prepareComparison(prev, curr);
+//     releaseComparisonScratch();      // deletes the buffer the report holds
+//     churnComparisonScratch();        // re-occupies it with poison values
+//     out += banner;
+//     const int rc = renderComparison(out);
+//
+// PROBLEM:
+//     g_lastComparison.ratios is a raw pointer into heap memory owned by
+//     nobody in particular. releaseComparisonScratch() deletes it while
+//     g_lastComparison still points at it, and churnComparisonScratch()
+//     deliberately re-occupies the same block with recognizable negative
+//     values before renderComparison reads through the stale pointer.
+//     Usually the poison trips renderComparison's sanity check and option 3
+//     fails with "comparison data is corrupt". When the heap recycles the
+//     block differently (allocation order changes, different point count),
+//     the read shows stale-but-plausible data and option 3 silently prints
+//     wrong ratios - the erratic face of the same defect.
+//
+// FIX:
+//     The ratios live in a file-scope std::vector<double> that this file
+//     owns for as long as the report layer reads it. prepareComparison()
+//     assigns it fresh each run and points g_lastComparison.ratios at its
+//     data; nothing deletes it mid-report. All the release/churn demo
+//     machinery (releaseComparisonScratch, churnComparisonScratch,
+//     releaseChurnBlocks) is gone.
+//
+// DETECTED BY:
+//     Parasoft Bug Detective (flow analysis): BD-PB-LIFETIME "Dereference of
+//     deallocated memory" on the reads through g_lastComparison.ratios in
+//     renderComparison (option 3) and diagnoseComparison (option 4), plus
+//     BD-RES-FREE confirming the delete happens before the read. The
+//     compiler cannot see it: the delete and the read are in different
+//     functions connected only through the global.
+//
+// STANDARDS:
+//     CERT C++ MEM50-CPP "Do not access freed memory"; EXP54-CPP "Do not
+//     access an object outside its lifetime". Parasoft maps the same
+//     finding to CERT C MEM30-C for C code.
+//     MISRA C++:2008 Rule 18-4-1 "Dynamic heap memory allocation shall not
+//     be used" is the design-level cure this fix follows: raw new/delete
+//     ownership hand-offs are replaced by an owned container (RAII).
 std::vector<double> g_comparisonStorage;
 
 int computeComparisonRatios(const MeasurementSet* prev,
@@ -195,19 +278,114 @@ void fillSeries(MeasurementSet* set, int lastPointIndex, const Profile& profile,
 
 void rebuildFromCheckpoint(MeasurementSet* set, const Profile& profile,
                            const FieldModel* model) {
-    // FIX 1: the checkpoint stores the point count (1..kMaxPoints), not a
-    // loop bound. The buggy version passed it as the last index, so the fill
-    // wrote one sample past the end of the array - a buffer overflow that
-    // only surfaced when the overwritten memory happened to hold live data.
+    // FIX 1: one-element buffer overflow on the checkpoint-resume path.
+    //
+    // ORIGINAL (buggy) code:
+    //     // The checkpoint stores the last distance index that was measured
+    //     // before the previous run ended, so replay through that index.
+    //     fillSeries(set, profile.pointCount, profile, model);
+    //
+    // PROBLEM:
+    //     The checkpoint file stores the point COUNT (2..kMaxPoints), not
+    //     the last index. fillSeries() writes indices 0..lastPointIndex
+    //     inclusive, so passing the count as the bound writes one whole
+    //     Sample (four doubles) past the end of the array createSet()
+    //     allocated with pointCount elements: set->samples[pointCount].
+    //
+    //     The crash is erratic by construction. The overflow lands on
+    //     whatever heap chunk follows the array; whether that memory is
+    //     live, free, or untouched decides whether the run dies with heap
+    //     corruption (Windows exit 0xC0000374), prints corrupted numbers, or
+    //     appears to work. Fresh runs never reach this call site - the other
+    //     fillSeries call uses the correct bound - so only the resume path
+    //     (menu option 2 with a saved checkpoint) is affected, and small
+    //     point counts may survive it.
+    //
+    //     Interaction: on long-range resumes (end > 100 m) FIX 2 frees the
+    //     set before the report reads it, so the overflowed array is freed
+    //     memory being written past again. Fixing only FIX 2 leaves this
+    //     crash; fixing only FIX 1 leaves the use-after-free below.
+    //
+    // FIX:
+    //     Pass profile.pointCount - 1, the last valid index of an array of
+    //     pointCount elements, matching the fresh-run call in runSession.
+    //
+    // DETECTED BY:
+    //     Parasoft Bug Detective (flow analysis): BD-PB-ARRAY "Out of bounds
+    //     array access" at the samples[i] write inside fillSeries, with the
+    //     interprocedural path rebuildFromCheckpoint -> fillSeries showing
+    //     the too-large bound arriving from the checkpoint. The compiler is
+    //     silent (-Wall -Wextra -Wpedantic report nothing) because the bound
+    //     is a runtime value read from the checkpoint file.
+    //
+    // STANDARDS:
+    //     CERT C ARR30-C "Do not form or use out-of-bounds pointers or array
+    //     subscripts" (CERT C++ inherits it for raw arrays); CERT C++
+    //     EXP54-CPP for the write outside the array's lifetime.
+    //     MISRA C:2012 Rule 18.1 "A pointer resulting from arithmetic on a
+    //     pointer operand shall address an element of the same array as that
+    //     operand (or one past the last element)"; Directive 4.1 "Run-time
+    //     failures shall be minimized".
     fillSeries(set, profile.pointCount - 1, profile, model);
 }
 
 void processSet(MeasurementSet* set, const Profile& profile) {
-    // FIX 2: no early finalize here. finalizeSet releases the set's series,
-    // so finalizing under the long-range gate left runSession holding a
-    // dangling pointer that summarizeSession and appendTable then read and
-    // that finalizeSet released a second time. Ownership stays solely with
-    // runSession, which finalizes once after all work is done.
+    // FIX 2: early ownership release under the long-range gate.
+    //
+    // ORIGINAL (buggy) code:
+    //     void processSet(MeasurementSet* set, const Profile& profile) {
+    //         if (profile.resumed && profile.endM > kLongRangeResumeM) {
+    //             // Long-range recoveries are archived immediately after the
+    //             // rebuild: the set is returned to the pool before the
+    //             // report layer runs.
+    //             finalizeSet(set);        // delete[] set->samples; delete set;
+    //         }
+    //     }
+    //
+    // PROBLEM:
+    //     finalizeSet() deletes set->samples and the set itself, but
+    //     runSession() keeps using the set afterwards on every path: the
+    //     report reads set->samples[i] in summarizeSession() and
+    //     appendTable() (use-after-free - the table prints whatever reused
+    //     the freed block, so values look plausible until the heap recycles
+    //     the block and they turn to garbage), and the final finalizeSet(set)
+    //     at the end of runSession deletes the same two pointers again
+    //     (double free - aborts the heap when the allocator catches it).
+    //
+    //     The defect is erratic because the freed block is usually still
+    //     intact when the report reads it; only when report-building
+    //     allocations (std::string growth) recycle it do the printed values
+    //     become garbage, and only certain allocation orders trip the
+    //     allocator's double-free check.
+    //
+    //     Interaction: with FIX 1 unfixed, the same resume path overflows
+    //     the array before this free, so the heap is already corrupt here;
+    //     fixing this defect alone does not stop the resume crash.
+    //
+    // FIX:
+    //     Ownership is single and explicit: runSession() creates the set and
+    //     is the only place that finalizes it, once, after the report (and
+    //     any comparison) is done. processSet() keeps its place in the
+    //     pipeline but performs no ownership action.
+    //
+    // DETECTED BY:
+    //     Parasoft Bug Detective (flow analysis): BD-PB-LIFETIME "Dereference
+    //     of deallocated memory" on the summarizeSession/appendTable reads
+    //     of set->samples, and BD-RES-FREE on the second finalizeSet at the
+    //     end of runSession. Both findings name the full path
+    //     processSet -> runSession -> summarizeSession/appendTable/
+    //     finalizeSet. The compiler sees nothing wrong: each function
+    //     individually is plausible C++.
+    //
+    // STANDARDS:
+    //     CERT C++ MEM50-CPP "Do not access freed memory"; EXP54-CPP "Do not
+    //     access an object outside its lifetime"; MEM51-CPP "Properly
+    //     deallocate dynamically allocated resources" (every allocation
+    //     released exactly once - the double free violates it).
+    //     MISRA C++:2008 Rule 18-4-1 "Dynamic heap memory allocation shall
+    //     not be used" is the design-level cure; with manual allocation,
+    //     enforce a single owner per allocation. MISRA C:2012 Directive 4.1
+    //     "Run-time failures shall be minimized".
     (void)set;
     (void)profile;
 }
