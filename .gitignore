@@ -1,0 +1,12 @@
+# Build outputs
+bin/
+bin-asan/
+
+# Runtime state
+mlm_checkpoint.txt
+
+# Stray sanitizer runtime DLLs copied during setup
+*.dll
+
+# Amp scratch space (repo-local exclude also covers .amp/in/)
+.amp/in/
