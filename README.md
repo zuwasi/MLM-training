@@ -141,6 +141,49 @@ and static analysis runs on the imported commands. If C++test has no built-in
 compiler family for the MSYS2 g++ version in use, clone the closest GCC
 family (Preferences → C/C++test → Compilers) and select it for the project.
 
+## Analyzing from the command line (standard C/C++test)
+
+The same analysis runs headless with `cpptestcli` - the standard (non-GUI)
+C/C++test. Two PowerShell scripts in `cli\` drive it against the training
+project; both take `-CppTestHome` and default to `C:\parasoft\CPP_STD\cpptest`:
+
+```text
+powershell -ExecutionPolicy Bypass -File cli\1-create-bdf.ps1              # trace the build -> training\em-cli.bdf
+powershell -ExecutionPolicy Bypass -File cli\2-run-analysis.ps1            # MISRA C 2025 over the .bdf -> cli\reports\
+```
+
+`2-run-analysis.ps1` reads `cli\cpptest.properties` (EULA acceptance, report
+options) plus a machine-local `cli\license.local.properties` (gitignored -
+create it once per machine, it never gets committed) and writes an HTML + CSV
+report under `cli\reports\misra-c-2025`. The default compiler family is
+`gcc_16-64`, matching the training toolchain; pass `-Compiler <id>` (see
+`cpptestcli.exe -list-compilers`) if your g++ needs a different one. The GUI
+and CLI use the same engines: a finding must appear in both or in neither.
+
+License for `cli\license.local.properties` - pick one block (placeholders, no
+real credentials):
+
+```text
+# Network license from a Parasoft License Server:
+cpptest.license.use_network=true
+license.network.use.specified.server=true
+license.network.auth.enabled=true
+license.network.url=https://license-server-host:8443
+license.network.user=admin
+license.network.password=your-license-server-password
+cpptest.license.network.edition=server_compliance_edition
+```
+
+```text
+# Or a local password key issued by Parasoft:
+cpptest.license.use_network=false
+cpptest.license.local.password=LICENSE-PASSWORD
+```
+
+Tip: a GUI install that already works keeps its license values in the
+plain-text file `<install>\license` next to cpptest.exe (`license.network.*`
+keys); copy them from there into `cli\license.local.properties`.
+
 ## Classroom PC requirements
 
 One MSYS2 installation (default `C:\msys64`) with these packages, all

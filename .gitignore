@@ -18,3 +18,12 @@ src/.cproject
 src/.settings/
 .project
 .cproject
+
+# CLI analysis outputs
+cli/reports/
+
+# Local license credentials (machine-specific, never commit)
+cli/license.local.properties
+
+# Office lock files
+~$*
